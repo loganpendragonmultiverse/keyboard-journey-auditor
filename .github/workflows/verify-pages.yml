@@ -1,0 +1,44 @@
+name: Verify published Pages branch
+on:
+  page_build:
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: read
+concurrency:
+  group: verify-pages
+  cancel-in-progress: false
+jobs:
+  verify-live:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Identify the published branch revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ github.event.build.commit }}
+        run: |
+          set -eu
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/gh-pages" --jq .sha)
+          test -z "$BUILD" || test "$revision" = "$BUILD"
+          echo "Revision $revision · attempt $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+          for file in index.html app.js recorder.js style.css; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/$file?ref=$revision" -H 'Accept: application/vnd.github.raw+json' > "$file"
+            test -s "$file"
+          done
+          echo "REVISION=$revision" >> "$GITHUB_ENV"
+      - name: Verify live files against gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          base=https://loganpendragonmultiverse.github.io/keyboard-journey-auditor/
+          for delay in 2 4 8 16 32 64; do
+            ok=yes
+            for file in index.html app.js recorder.js style.css; do
+              curl -fsSL --max-time 15 "$base$file?verify=$GITHUB_RUN_ID-$delay" -o actual && cmp -s "$file" actual || ok=no
+            done
+            if test "$ok" = yes && test "$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest" --jq 'select(.status=="built") | .commit')" = "$REVISION"; then exit 0; fi
+            sleep "$delay"
+          done
+          echo "::error::Live site differs from the published branch at $REVISION"
+          exit 1
